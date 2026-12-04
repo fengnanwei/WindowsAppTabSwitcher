@@ -22,6 +22,7 @@ dotnet publish .\AppTabSwitcher.csproj -c Release -r win-x64 --self-contained fa
 | Alt+Tab | 打开，选中下一个 App |
 | Alt+Shift+Tab | 打开，选中上一个 App |
 | ← → ↑ ↓ | 在 App 网格（或已展开的窗口列表）里移动 |
+| 鼠标滚轮 | 循环 App（切换器打开时全局生效） |
 | Tab | 顺序循环 App |
 | 空格 | 多窗口展开 / 再按收起（不切换 App） |
 | Enter / 松开 Alt | 确认切换 |

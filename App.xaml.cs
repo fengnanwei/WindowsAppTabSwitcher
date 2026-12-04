@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using MessageBox = System.Windows.MessageBox;
 
 namespace AppTabSwitcher;
@@ -7,8 +8,10 @@ public partial class App : System.Windows.Application
 {
     private AppConfig _cfg = null!;
     private KeyboardHook? _hook;
+    private MouseWheelHook? _wheel;
     private SwitcherWindow? _switcher;
     private TrayHost? _tray;
+    private DispatcherTimer? _prefetch;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -38,11 +41,16 @@ public partial class App : System.Windows.Application
 
         _switcher = new SwitcherWindow();
         _switcher.SetConfig(_cfg);
-        // Keep a hidden reference so WPF doesn't GC the window
         _switcher.Hide();
+        // 预创建 HWND，避免第一次 Alt+Tab 才 EnsureHandle
+        _ = _switcher.GetHwnd();
+        _switcher.Opened += () => _wheel?.Install();
+        _switcher.ClosedUi += () => _wheel?.Uninstall();
 
         _hook = new KeyboardHook(Dispatcher);
         WireHook(_hook);
+        _wheel = new MouseWheelHook(Dispatcher);
+        _wheel.Wheel += delta => SafeUi(() => _switcher?.Cycle(delta));
 
         if (_cfg.HookEnabled)
         {
@@ -55,7 +63,34 @@ public partial class App : System.Windows.Application
         }
 
         _tray = new TrayHost(_cfg, SetHookEnabled, QuitFromTray);
+        StartPrefetch();
         Log("started pid=" + Environment.ProcessId);
+    }
+
+    private void StartPrefetch()
+    {
+        _prefetch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(480) };
+        _prefetch.Tick += (_, _) =>
+        {
+            if (_switcher == null || _switcher.IsOpen) return;
+            try
+            {
+                var hwnd = _switcher.GetHwnd();
+                WindowCatalog.WarmStep(hwnd, _cfg, maxIcons: 3);
+            }
+            catch (Exception ex) { Log("prefetch: " + ex.Message); }
+        };
+        _prefetch.Start();
+        // 启动后立刻预热一轮
+        Dispatcher.BeginInvoke(() =>
+        {
+            try
+            {
+                if (_switcher == null) return;
+                WindowCatalog.WarmStep(_switcher.GetHwnd(), _cfg, maxIcons: 8);
+            }
+            catch { /* ignore */ }
+        }, DispatcherPriority.ApplicationIdle);
     }
 
     private static void Log(string msg)
@@ -117,6 +152,7 @@ public partial class App : System.Windows.Application
         else
         {
             _hook.Uninstall();
+            _wheel?.Uninstall();
             _switcher?.Cancel();
         }
     }
@@ -132,6 +168,8 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _prefetch?.Stop();
+        _wheel?.Dispose();
         _hook?.Dispose();
         _tray?.Dispose();
         _switcher?.Close();

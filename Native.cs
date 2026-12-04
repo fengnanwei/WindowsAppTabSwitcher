@@ -6,6 +6,9 @@ namespace AppTabSwitcher;
 internal static class Native
 {
     public const int WhKeyboardLl = 13;
+    public const int WhMouseLl = 14;
+    public const int WmMouseWheel = 0x020A;
+    public const uint ProcessQueryLimitedInformation = 0x1000;
     public const int WmKeyDown = 0x0100;
     public const int WmKeyUp = 0x0101;
     public const int WmSysKeyDown = 0x0104;
@@ -72,6 +75,18 @@ internal static class Native
 
     [DllImport("kernel32.dll")]
     public static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+    [DllImport("kernel32.dll")]
+    public static extern bool ProcessIdToSessionId(uint dwProcessId, out uint pSessionId);
 
     [DllImport("user32.dll")]
     public static extern short GetAsyncKeyState(int vKey);

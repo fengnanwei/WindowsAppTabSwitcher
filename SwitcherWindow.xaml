@@ -11,6 +11,9 @@
         SizeToContent="WidthAndHeight"
         ShowActivated="False"
         Focusable="False"
+        WindowStartupLocation="Manual"
+        Left="-32000"
+        Top="-32000"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display">

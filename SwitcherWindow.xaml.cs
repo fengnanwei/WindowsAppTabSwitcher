@@ -25,6 +25,11 @@ public partial class SwitcherWindow : Window
     private int _appIndex;
     private int _winIndex = -1;
     private bool _expanded;
+    private bool _handleReady;
+    private CancellationTokenSource? _iconCts;
+
+    public event Action? Opened;
+    public event Action? ClosedUi;
 
     private static Brush Solid(byte a, byte r, byte g, byte b)
     {
@@ -38,16 +43,31 @@ public partial class SwitcherWindow : Window
         InitializeComponent();
         AppStrip.ItemsSource = _apps;
         WindowList.ItemsSource = _wins;
-        SourceInitialized += (_, _) => MakeToolWindow();
+        SourceInitialized += (_, _) =>
+        {
+            MakeToolWindow();
+            _handleReady = true;
+        };
+        PreviewMouseWheel += OnPreviewMouseWheel;
     }
 
     public void SetConfig(AppConfig cfg) => _cfg = cfg;
+
+    public IntPtr GetHwnd()
+    {
+        var helper = new WindowInteropHelper(this);
+        if (!_handleReady || helper.Handle == IntPtr.Zero)
+            helper.EnsureHandle();
+        return helper.Handle;
+    }
 
     public bool IsOpen { get; private set; }
 
     public void Open(bool backward)
     {
-        _source = WindowCatalog.Capture(new WindowInteropHelper(this).Handle, _cfg);
+        var hwnd = GetHwnd();
+        // 快路径：快照/缓存图标；缺失图标稍后补
+        _source = WindowCatalog.CaptureFast(hwnd, _cfg);
         if (_source.Count == 0)
         {
             HideUi();
@@ -61,9 +81,32 @@ public partial class SwitcherWindow : Window
         _winIndex = -1;
         _expanded = false;
         RebuildAll();
-        if (!IsVisible) Show();
-        Dispatcher.InvokeAsync(CenterOnScreen, DispatcherPriority.Loaded);
+
+        // 隐形 → 量布局 → 居中 → 再显现，避免冷启动先闪左上角
+        var firstShow = !IsVisible;
+        if (firstShow)
+        {
+            Opacity = 0;
+            PlaceEstimated();
+            Show();
+        }
+
+        CenterOnScreen();
+
+        if (firstShow)
+        {
+            // 再校正一帧（SizeToContent / DPI 有时要等 Loaded）
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!IsOpen) return;
+                CenterOnScreen();
+                Opacity = 1;
+            }, DispatcherPriority.Loaded);
+        }
+
         IsOpen = true;
+        Opened?.Invoke();
+        ScheduleIconFill();
     }
 
     public void Cycle(int delta)
@@ -104,13 +147,8 @@ public partial class SwitcherWindow : Window
         RefreshWinSelection();
     }
 
-    private int ColumnsPerRow()
-    {
-        // 与 XAML 固定条宽一致：每行 8 个
-        return 8;
-    }
+    private int ColumnsPerRow() => 8;
 
-    /// <summary>空格：只展开/收起多窗口，不切换 App。</summary>
     public void OnExpandOnly()
     {
         if (!IsOpen || _source.Count == 0) return;
@@ -167,14 +205,56 @@ public partial class SwitcherWindow : Window
 
     public void HideUi()
     {
+        var wasOpen = IsOpen;
         IsOpen = false;
         _expanded = false;
         _winIndex = -1;
+        _iconCts?.Cancel();
         Hide();
+        Opacity = 1; // 复位，避免异常路径残留透明
         _apps.Clear();
         _wins.Clear();
         WindowPanel.Visibility = Visibility.Collapsed;
         SelectedName.Text = "";
+        if (wasOpen) ClosedUi?.Invoke();
+    }
+
+    private void ScheduleIconFill()
+    {
+        _iconCts?.Cancel();
+        _iconCts = new CancellationTokenSource();
+        var token = _iconCts.Token;
+        var missing = _source
+            .Select((a, i) => (a, i))
+            .Where(t => t.a.Icon == null && !string.IsNullOrWhiteSpace(t.a.ExePath))
+            .ToList();
+        if (missing.Count == 0) return;
+
+        // 图标抽取放 UI 线程，避免 WPF Imaging 跨线程问题；每次只补几个，穿插优先级
+        Dispatcher.BeginInvoke(() =>
+        {
+            var filled = 0;
+            foreach (var (app, index) in missing)
+            {
+                if (token.IsCancellationRequested || !IsOpen) return;
+                var path = app.ExePath!;
+                WindowCatalog.EnsureIconCached(path);
+                var icon = WindowCatalog.TryGetCachedIcon(path);
+                if (icon != null)
+                {
+                    app.Icon = icon;
+                    if (index >= 0 && index < _apps.Count &&
+                        string.Equals(_apps[index].ExePath, path, StringComparison.OrdinalIgnoreCase))
+                        _apps[index].Icon = icon;
+                }
+                if (++filled >= 6)
+                {
+                    // 让出一帧再继续
+                    Dispatcher.BeginInvoke(() => ScheduleIconFill(), DispatcherPriority.Background);
+                    return;
+                }
+            }
+        }, DispatcherPriority.Background);
     }
 
     private void RebuildAll()
@@ -183,6 +263,8 @@ public partial class SwitcherWindow : Window
         for (var i = 0; i < _source.Count; i++)
         {
             var a = _source[i];
+            // 打开瞬间再舔一次缓存，避免快照里图标还空
+            a.Icon ??= WindowCatalog.TryGetCachedIcon(a.ExePath);
             _apps.Add(new AppVm
             {
                 Index = i,
@@ -229,15 +311,26 @@ public partial class SwitcherWindow : Window
             _wins[i].Bg = i == _winIndex ? WinSelectedBg : Brushes.Transparent;
     }
 
+    /// <summary>Show 前用固定面板宽 + 估算高先落到目标屏中心（屏外初值已在 XAML）。</summary>
+    private void PlaceEstimated()
+    {
+        const double estW = 924;
+        const double estH = 168; // padding + 图标行 + 标题
+        PlaceAt(estW, estH);
+    }
+
     private void CenterOnScreen()
     {
-        if (!IsVisible) return;
-        UpdateLayout();
-        var w = ActualWidth;
-        var h = ActualHeight;
-        if (w < 1 || h < 1) return;
+        if (IsVisible)
+            UpdateLayout();
 
-        // 浮层跟到「鼠标所在屏」，否则跟前台窗口所在屏（多屏）
+        var w = IsVisible && ActualWidth > 1 ? ActualWidth : 924;
+        var h = IsVisible && ActualHeight > 1 ? ActualHeight : 168;
+        PlaceAt(w, h);
+    }
+
+    private void PlaceAt(double w, double h)
+    {
         var area = GetTargetWorkAreaDip();
         Left = area.X + (area.Width - w) / 2;
         Top = area.Y + (area.Height - h) / 2;
@@ -247,7 +340,6 @@ public partial class SwitcherWindow : Window
     {
         try
         {
-            // 优先鼠标所在屏；拿不到再跟前台窗口
             IntPtr monitor;
             if (Native.GetCursorPos(out var pt) && (pt.X != 0 || pt.Y != 0 || Native.GetForegroundWindow() != IntPtr.Zero))
                 monitor = Native.MonitorFromPoint(pt, Native.MonitorDefaultToNearest);
@@ -285,6 +377,13 @@ public partial class SwitcherWindow : Window
         Native.SetWindowLong(hwnd, Native.GwlExStyle, ex | Native.WsExToolWindow);
     }
 
+    private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!IsOpen) return;
+        Cycle(e.Delta > 0 ? -1 : +1);
+        e.Handled = true;
+    }
+
     private void OnAppClick(object sender, MouseButtonEventArgs e)
     {
         if (sender is FrameworkElement { Tag: AppVm vm })
@@ -320,6 +419,7 @@ public partial class SwitcherWindow : Window
             _winIndex = -1;
             RebuildAll();
             CenterOnScreen();
+            ScheduleIconFill();
         };
         menu.Items.Add(hide);
         menu.IsOpen = true;
@@ -342,7 +442,12 @@ public partial class SwitcherWindow : Window
         public string Name { get; set; } = "";
         public string? ExePath { get; set; }
         public string ToolTip { get; set; } = "";
-        public ImageSource? Icon { get; set; }
+        private ImageSource? _icon;
+        public ImageSource? Icon
+        {
+            get => _icon;
+            set { if (Equals(_icon, value)) return; _icon = value; OnPropertyChanged(); }
+        }
         public Visibility BadgeVisibility { get; set; } = Visibility.Collapsed;
         private Brush _bg = Brushes.Transparent;
         public Brush Bg
