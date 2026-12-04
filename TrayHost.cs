@@ -7,6 +7,7 @@ namespace AppTabSwitcher;
 public sealed class TrayHost : IDisposable
 {
     private readonly Forms.NotifyIcon _icon;
+    private readonly Icon _trayIcon;
     private readonly AppConfig _cfg;
     private readonly Action<bool> _setHook;
     private readonly Action _quit;
@@ -17,6 +18,7 @@ public sealed class TrayHost : IDisposable
         _cfg = cfg;
         _setHook = setHook;
         _quit = quit;
+        _trayIcon = LoadTrayIcon();
 
         var menu = new Forms.ContextMenuStrip();
         menu.Opening += (_, _) => RebuildHiddenMenu();
@@ -62,10 +64,21 @@ public sealed class TrayHost : IDisposable
             Text = "App Tab Switcher",
             Visible = true,
             ContextMenuStrip = menu,
-            Icon = SystemIcons.Application
+            Icon = _trayIcon
         };
 
         RebuildHiddenMenu();
+    }
+
+    private static Icon LoadTrayIcon()
+    {
+        foreach (var name in new[] { "app.ico", Path.Combine("Assets", "app.ico") })
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, name);
+            if (File.Exists(path))
+                return new Icon(path);
+        }
+        return (Icon)SystemIcons.Application.Clone();
     }
 
     private void RebuildHiddenMenu()
@@ -106,5 +119,6 @@ public sealed class TrayHost : IDisposable
     {
         _icon.Visible = false;
         _icon.Dispose();
+        _trayIcon.Dispose();
     }
 }
