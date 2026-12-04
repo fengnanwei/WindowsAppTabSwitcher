@@ -82,29 +82,9 @@ public partial class SwitcherWindow : Window
         _expanded = false;
         RebuildAll();
 
-        // 隐形 → 量布局 → 居中 → 再显现，避免冷启动先闪左上角
-        var firstShow = !IsVisible;
-        if (firstShow)
-        {
-            Opacity = 0;
-            PlaceEstimated();
-            Show();
-        }
-
-        CenterOnScreen();
-
-        if (firstShow)
-        {
-            // 再校正一帧（SizeToContent / DPI 有时要等 Loaded）
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!IsOpen) return;
-                CenterOnScreen();
-                Opacity = 1;
-            }, DispatcherPriority.Loaded);
-        }
-
+        // 跳动根因：SizeToContent 多轮改高 + 反复 Center。冻结尺寸后只定一次位再显现。
         IsOpen = true;
+        RevealCentered();
         Opened?.Invoke();
         ScheduleIconFill();
     }
@@ -160,7 +140,7 @@ public partial class SwitcherWindow : Window
             _winIndex = -1;
             WindowPanel.Visibility = Visibility.Collapsed;
             _wins.Clear();
-            Dispatcher.InvokeAsync(CenterOnScreen, DispatcherPriority.Background);
+            RelayoutCentered();
             return;
         }
 
@@ -169,7 +149,7 @@ public partial class SwitcherWindow : Window
             _expanded = true;
             _winIndex = 0;
             RebuildWins();
-            Dispatcher.InvokeAsync(CenterOnScreen, DispatcherPriority.Background);
+            RelayoutCentered();
         }
     }
 
@@ -211,7 +191,8 @@ public partial class SwitcherWindow : Window
         _winIndex = -1;
         _iconCts?.Cancel();
         Hide();
-        Opacity = 1; // 复位，避免异常路径残留透明
+        Opacity = 1;
+        UnlockSizeToContent();
         _apps.Clear();
         _wins.Clear();
         WindowPanel.Visibility = Visibility.Collapsed;
@@ -311,32 +292,79 @@ public partial class SwitcherWindow : Window
             _wins[i].Bg = i == _winIndex ? WinSelectedBg : Brushes.Transparent;
     }
 
-    /// <summary>Show 前用固定面板宽 + 估算高先落到目标屏中心（屏外初值已在 XAML）。</summary>
-    private void PlaceEstimated()
+    private void RevealCentered()
     {
-        const double estW = 924;
-        const double estH = 168; // padding + 图标行 + 标题
-        PlaceAt(estW, estH);
+        // 屏外量高 → 冻结 SizeToContent → 一次 SetWindowPos 落到最终点 → 再显现
+        Opacity = 0;
+        UnlockSizeToContent();
+        Left = -32000;
+        Top = -32000;
+        if (!IsVisible)
+            Show();
+
+        UpdateLayout();
+        FreezeCurrentSize();
+
+        var (area, sx, sy) = GetTargetWorkAreaDipAndScale();
+        var left = area.X + (area.Width - Width) / 2;
+        var top = area.Y + (area.Height - Height) / 2;
+        MoveWindowDip(left, top, sx, sy);
+        Opacity = 1;
     }
 
-    private void CenterOnScreen()
+    /// <summary>展开/收起窗口列表时同步重测并居中（此时用户预期会变高）。</summary>
+    private void RelayoutCentered()
     {
-        if (IsVisible)
-            UpdateLayout();
-
-        var w = IsVisible && ActualWidth > 1 ? ActualWidth : 924;
-        var h = IsVisible && ActualHeight > 1 ? ActualHeight : 168;
-        PlaceAt(w, h);
+        UnlockSizeToContent();
+        UpdateLayout();
+        FreezeCurrentSize();
+        var (area, sx, sy) = GetTargetWorkAreaDipAndScale();
+        MoveWindowDip(
+            area.X + (area.Width - Width) / 2,
+            area.Y + (area.Height - Height) / 2,
+            sx, sy);
     }
 
-    private void PlaceAt(double w, double h)
+    private void CenterOnScreen() => RelayoutCentered();
+
+    private void UnlockSizeToContent()
     {
-        var area = GetTargetWorkAreaDip();
-        Left = area.X + (area.Width - w) / 2;
-        Top = area.Y + (area.Height - h) / 2;
+        SizeToContent = SizeToContent.WidthAndHeight;
+        ClearValue(WidthProperty);
+        ClearValue(HeightProperty);
+    }
+
+    private void FreezeCurrentSize()
+    {
+        var w = ActualWidth > 1 ? ActualWidth : 924;
+        var h = ActualHeight > 1 ? ActualHeight : 200;
+        SizeToContent = SizeToContent.Manual;
+        Width = w;
+        Height = h;
+    }
+
+    private void MoveWindowDip(double left, double top, double sx, double sy)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var x = (int)Math.Round(left * sx);
+            var y = (int)Math.Round(top * sy);
+            Native.SetWindowPos(
+                hwnd, IntPtr.Zero, x, y, 0, 0,
+                Native.SwpNosize | Native.SwpNozorder | Native.SwpNoactivate | Native.SwpNoredraw);
+        }
+        Left = left;
+        Top = top;
     }
 
     private Rect GetTargetWorkAreaDip()
+    {
+        var (area, _, _) = GetTargetWorkAreaDipAndScale();
+        return area;
+    }
+
+    private (Rect area, double sx, double sy) GetTargetWorkAreaDipAndScale()
     {
         try
         {
@@ -358,16 +386,17 @@ public partial class SwitcherWindow : Window
                 if (sx < 0.1) sx = 1;
                 if (sy < 0.1) sy = 1;
 
-                return new Rect(
+                var area = new Rect(
                     info.RcWork.Left / sx,
                     info.RcWork.Top / sy,
                     (info.RcWork.Right - info.RcWork.Left) / sx,
                     (info.RcWork.Bottom - info.RcWork.Top) / sy);
+                return (area, sx, sy);
             }
         }
         catch { /* fall through */ }
 
-        return SystemParameters.WorkArea;
+        return (SystemParameters.WorkArea, 1, 1);
     }
 
     private void MakeToolWindow()

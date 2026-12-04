@@ -42,6 +42,8 @@ internal static class Native
     public const int HwndTop = 0;
     public const uint SwpNomove = 0x0002;
     public const uint SwpNosize = 0x0001;
+    public const uint SwpNozorder = 0x0004;
+    public const uint SwpNoredraw = 0x0008;
     public const uint SwpShowwindow = 0x0040;
     public const uint SwpNoactivate = 0x0010;
 
