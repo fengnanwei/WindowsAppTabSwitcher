@@ -140,7 +140,7 @@ public partial class SwitcherWindow : Window
             _winIndex = -1;
             WindowPanel.Visibility = Visibility.Collapsed;
             _wins.Clear();
-            RelayoutCentered();
+            RelayoutCentered(resizeHwnd: true);
             return;
         }
 
@@ -148,8 +148,10 @@ public partial class SwitcherWindow : Window
         {
             _expanded = true;
             _winIndex = 0;
+            // 先解开尺寸冻结再灌列表，并强制同步 HWND 高度（NOSIZE 会把列表裁成空白条）
+            UnlockSizeToContent();
             RebuildWins();
-            RelayoutCentered();
+            RelayoutCentered(resizeHwnd: true);
         }
     }
 
@@ -272,18 +274,21 @@ public partial class SwitcherWindow : Window
 
     private void RebuildWins()
     {
-        _wins.Clear();
         var wins = _source[_appIndex].Windows;
+        // 先 Visible 再改 Items，避免 Collapsed→Visible 同帧 ItemsControl 不生成容器
         WindowPanel.Visibility = Visibility.Visible;
+        _wins.Clear();
         for (var i = 0; i < wins.Count; i++)
         {
+            var title = string.IsNullOrWhiteSpace(wins[i].Title) ? $"窗口 {i + 1}" : wins[i].Title;
             _wins.Add(new WinVm
             {
                 Index = i,
-                Title = wins[i].Title,
+                Title = title,
                 Bg = i == _winIndex ? WinSelectedBg : Brushes.Transparent
             });
         }
+        WindowList.UpdateLayout();
     }
 
     private void RefreshWinSelection()
@@ -308,24 +313,26 @@ public partial class SwitcherWindow : Window
         var (area, sx, sy) = GetTargetWorkAreaDipAndScale();
         var left = area.X + (area.Width - Width) / 2;
         var top = area.Y + (area.Height - Height) / 2;
-        MoveWindowDip(left, top, sx, sy);
+        MoveWindowDip(left, top, sx, sy, resizeHwnd: false);
         Opacity = 1;
     }
 
     /// <summary>展开/收起窗口列表时同步重测并居中（此时用户预期会变高）。</summary>
-    private void RelayoutCentered()
+    private void RelayoutCentered(bool resizeHwnd = true)
     {
         UnlockSizeToContent();
         UpdateLayout();
         FreezeCurrentSize();
+        UpdateLayout();
         var (area, sx, sy) = GetTargetWorkAreaDipAndScale();
         MoveWindowDip(
             area.X + (area.Width - Width) / 2,
             area.Y + (area.Height - Height) / 2,
-            sx, sy);
+            sx, sy,
+            resizeHwnd);
     }
 
-    private void CenterOnScreen() => RelayoutCentered();
+    private void CenterOnScreen() => RelayoutCentered(resizeHwnd: true);
 
     private void UnlockSizeToContent()
     {
@@ -343,16 +350,27 @@ public partial class SwitcherWindow : Window
         Height = h;
     }
 
-    private void MoveWindowDip(double left, double top, double sx, double sy)
+    private void MoveWindowDip(double left, double top, double sx, double sy, bool resizeHwnd)
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
         {
             var x = (int)Math.Round(left * sx);
             var y = (int)Math.Round(top * sy);
-            Native.SetWindowPos(
-                hwnd, IntPtr.Zero, x, y, 0, 0,
-                Native.SwpNosize | Native.SwpNozorder | Native.SwpNoactivate | Native.SwpNoredraw);
+            if (resizeHwnd)
+            {
+                var cx = Math.Max(1, (int)Math.Round(ActualWidth * sx));
+                var cy = Math.Max(1, (int)Math.Round(ActualHeight * sy));
+                Native.SetWindowPos(
+                    hwnd, IntPtr.Zero, x, y, cx, cy,
+                    Native.SwpNozorder | Native.SwpNoactivate);
+            }
+            else
+            {
+                Native.SetWindowPos(
+                    hwnd, IntPtr.Zero, x, y, 0, 0,
+                    Native.SwpNosize | Native.SwpNozorder | Native.SwpNoactivate | Native.SwpNoredraw);
+            }
         }
         Left = left;
         Top = top;
