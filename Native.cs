@@ -56,6 +56,10 @@ internal static class Native
     public delegate IntPtr LowLevelKeyboardProc(int nCode, IntPtr wParam, IntPtr lParam);
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
+    /// <summary>
+    /// 低级键盘钩子结构体。仅作文档参考——KeyboardHook 回调里改用
+    /// Marshal.ReadInt32 按偏移直读（VkCode@0、Flags@8），避免每次按键都整体封送。
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public struct KbdLlHookStruct
     {
@@ -294,10 +298,13 @@ internal static class Native
     }
 
     public static bool IsAltDown() => (GetAsyncKeyState(VkMenu) & 0x8000) != 0;
-    public static bool IsShiftDown() =>
-        (GetAsyncKeyState(VkShift) & 0x8000) != 0
-        || (GetAsyncKeyState(VkLShift) & 0x8000) != 0
-        || (GetAsyncKeyState(VkRShift) & 0x8000) != 0;
+    /// <summary>
+    /// Shift 是否按下。
+    /// VK_SHIFT(0x10) 是虚拟键，系统会自动映射到当前按下的左/右 Shift，
+    /// 一次查询就够。原实现查了 VK_SHIFT + VK_LSHIFT + VK_RSHIFT 三次，
+    /// 每次都是一次内核键状态查询，纯属浪费。
+    /// </summary>
+    public static bool IsShiftDown() => (GetAsyncKeyState(VkShift) & 0x8000) != 0;
 
     public static bool IsCloaked(IntPtr hwnd)
     {

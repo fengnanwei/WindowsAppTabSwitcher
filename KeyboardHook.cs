@@ -49,11 +49,19 @@ public sealed class KeyboardHook : IDisposable
         if (nCode >= 0)
         {
             var msg = wParam.ToInt32();
-            var info = Marshal.PtrToStructure<Native.KbdLlHookStruct>(lParam);
-            var vk = info.VkCode;
+            var vk = Marshal.ReadInt32(lParam, 0);       // KBDLLHOOKSTRUCT.VkCode 偏移 0
+            var flags = Marshal.ReadInt32(lParam, 8);    // KBDLLHOOKSTRUCT.Flags 偏移 8
             var isDown = msg is Native.WmKeyDown or Native.WmSysKeyDown;
             var isUp = msg is Native.WmKeyUp or Native.WmSysKeyUp;
-            var altDown = Native.IsAltDown() || (info.Flags & (int)Native.LlKhfAltDown) != 0;
+
+            // 关键优化 1：Alt 状态直接读 KBDLLHOOKSTRUCT.Flags 的 LLKHF_ALTDOWN 位，
+            // 零 API 调用。原代码是 `IsAltDown() || flags`，短路求值让 GetAsyncKeyState
+            // 在每次按键/抬起时都先执行一遍——打字每分钟 200 字符就是 400 次内核查询。
+            var altDown = (flags & (int)Native.LlKhfAltDown) != 0;
+
+            // 关键优化 2：用 Marshal.ReadInt32 按偏移直读，替代 PtrToStructure 整体反序列化。
+            // 这个回调在每次按键/抬起都会执行，省掉结构体封送的开销。
+            // KBDLLHOOKSTRUCT 布局：VkCode(0) ScanCode(4) Flags(8) Time(12) dwExtraInfo(16)
 
             if (isUp && (vk == Native.VkMenu || vk is 0xA4 or 0xA5) && _armed)
             {
@@ -66,6 +74,7 @@ public sealed class KeyboardHook : IDisposable
                 if (isDown && vk == Native.VkTab && altDown)
                 {
                     _armed = true;
+                    // Shift 只在真正要打开切换器时查一次（VK_SHIFT 已覆盖左右键，无需三次调用）
                     var back = Native.IsShiftDown();
                     Post(() =>
                     {

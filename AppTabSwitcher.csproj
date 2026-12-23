@@ -8,7 +8,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>AppTabSwitcher</AssemblyName>
     <RootNamespace>AppTabSwitcher</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Description>Alt+Tab 按 App 切换（类 macOS）</Description>
     <PublishReadyToRun>true</PublishReadyToRun>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>

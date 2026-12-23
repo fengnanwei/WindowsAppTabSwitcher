@@ -7,6 +7,8 @@ public static class KeepAlive
 {
     public const string MutexName = @"Local\AppTabSwitcher_SingleInstance";
     public const string TaskName = "AppTabSwitcherKeepAlive";
+    /// <summary>三个工具共用的合并探活任务（每 5 分钟检查一次）。</summary>
+    public const string MergedTaskName = "KeepAliveMerged";
 
     private static Mutex? _mutex;
 
@@ -53,13 +55,17 @@ public static class KeepAlive
         if (enabled)
         {
             try { File.WriteAllText(RespawnOnPath, "1"); } catch { }
-            InstallTask();
         }
         else
         {
             try { if (File.Exists(RespawnOnPath)) File.Delete(RespawnOnPath); } catch { }
+            // 只删自己的旧任务，兼容早期版本装过的独立任务
             UninstallTask();
         }
+
+        // 探活统一由 KeepAliveMerged（每 5 分钟检查三个工具）负责，
+        // 不再为每个工具单独装一个每分钟跑的计划任务。
+        EnsureMergedTask();
     }
 
     public static bool IsEnabled() => File.Exists(RespawnOnPath);
@@ -82,6 +88,39 @@ public static class KeepAlive
     private static void InstallTask() =>
         RunSchtasks($"/Create /TN \"{TaskName}\" /TR \"{ProbeScriptPath}\" /SC MINUTE /MO 1 /F /RL LIMITED");
 
+    /// <summary>
+    /// 确保合并探活任务存在。三个工具共用一个 KeepAliveMerged 任务（每 5 分钟），
+    /// 替代原来每个工具各装一个每分钟任务的做法。
+    /// </summary>
+    private static void EnsureMergedTask()
+    {
+        try
+        {
+            var probe = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "KeepAliveMerged", "keepalive-merged.vbs");
+            if (!File.Exists(probe)) return;
+
+            using var q = Process.Start(new ProcessStartInfo
+            {
+                FileName = "schtasks.exe",
+                Arguments = $"/Query /TN \"{MergedTaskName}\"",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            if (q != null)
+            {
+                q.WaitForExit(5000);
+                if (q.ExitCode == 0) return;
+            }
+
+            RunSchtasks(
+                $"/Create /TN \"{MergedTaskName}\" /TR \"wscript.exe \\\"{probe}\\\"\" /SC MINUTE /MO 5 /F /RL LIMITED");
+        }
+        catch { /* ignore */ }
+    }
     private static void UninstallTask() =>
         RunSchtasks($"/Delete /TN \"{TaskName}\" /F");
 
